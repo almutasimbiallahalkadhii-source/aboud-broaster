@@ -3,17 +3,37 @@
   "version": "0.0.0",
   "license": "MIT",
   "scripts": {
-"preinstall": "node -e \"if (!process.env.npm_config_user_agent?.startsWith('pnpm/')) { console.error('Use pnpm instead'); process.exit(1); }\"",
+    "preinstall": "node -e \"if (!process.env.npm_config_user_agent?.startsWith('pnpm/')) { console.error('Use pnpm instead'); process.exit(1); }\"",
     "build": "pnpm run typecheck && pnpm -r --if-present run build",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck"
   },
   "private": true,
   "dependencies": {
-    "@replit/connectors-sdk": "^0.4.1"
+    "@prisma/composer": "0.47.0",
+    "@prisma/composer-prisma-cloud": "0.47.0",
+    "@prisma/orm-family-sql": "8.0.1",
+    "@prisma/orm-framework": "8.0.1",
+    "@prisma/orm-postgres": "8.0.1",
+    "@prisma/orm-target-postgres": "8.0.1",
+    "@prisma/orm-toolchain": "8.0.1",
+    "@replit/connectors-sdk": "^0.4.1",
+    "effect": "4.2.0",
+    "pg": "^8.22.0",
+    "temporal-polyfill": "^1.0.8"
   },
   "devDependencies": {
+    "@types/pg": "^8.20.0",
     "prettier": "^3.9.6",
+    "prisma": "8.0.1",
     "typescript": "~5.9.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "@effect/platform-bun": "4.2.0",
+      "@effect/platform-node": "4.2.0",
+      "@effect/platform-node-shared": "4.2.0",
+      "effect": "4.2.0"
+    }
   }
 }
