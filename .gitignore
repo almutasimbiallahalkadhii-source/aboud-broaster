@@ -83,3 +83,5 @@ screenshots/
 .replit-artifact/
 
 *-backup
+.prisma-composer/
+.alchemy/
