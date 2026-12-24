@@ -6,6 +6,30 @@ import { pool } from "@workspace/db";
 const router: IRouter = Router();
 const scrypt = promisify(scryptCallback);
 const roles = ["manager", "cashier", "kitchen", "delivery"] as const;
+const jobTitles = [
+  "مدير المطعم",
+  "نائب المدير",
+  "مدير التشغيل",
+  "مشرف الصالة",
+  "كاشير",
+  "محاسب",
+  "مسؤول المشتريات",
+  "أمين المخزن",
+  "مراقب الجودة",
+  "طباخ",
+  "مساعد طباخ",
+  "مسؤول البروست",
+  "مسؤول الشواية",
+  "مسؤول الشاورما",
+  "مسؤول التجهيز والتغليف",
+  "مندوب توصيل",
+  "مشرف التوصيل",
+  "مسؤول خدمة العملاء",
+  "مسؤول الموارد البشرية",
+  "مسؤول النظافة",
+  "مسؤول التسويق",
+  "مسؤول الاستلام"
+] as const;
 type Role = typeof roles[number];
 const permissions: Record<Role, string[]> = {
   manager: ["orders:read", "orders:update", "products:read", "products:write", "inventory:read", "inventory:write", "finance:read", "staff:read"],
@@ -24,6 +48,7 @@ async function ensureTables() {
     password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('manager','cashier','kitchen','delivery')),
     active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
+  await pool.query("ALTER TABLE restaurant_staff ADD COLUMN IF NOT EXISTS job_title TEXT NOT NULL DEFAULT 'موظف'");
   await pool.query(`CREATE TABLE IF NOT EXISTS staff_sessions (
     id BIGSERIAL PRIMARY KEY, staff_id BIGINT NOT NULL REFERENCES restaurant_staff(id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL UNIQUE, expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -91,7 +116,7 @@ router.post("/staff/logout", async (req, res): Promise<void> => {
 });
 router.get("/admin/staff", async (req, res): Promise<void> => {
   if (!adminAuthorized(req)) { res.status(401).json({ error: "غير مصرح بالدخول" }); return; }
-  try { await ensureTables(); const rows = await pool.query("SELECT id,name,username,role,active,created_at FROM restaurant_staff ORDER BY id DESC"); res.json({ employees: rows.rows, roles }); }
+  try { await ensureTables(); const rows = await pool.query("SELECT id,name,username,role,job_title,active,created_at FROM restaurant_staff ORDER BY id DESC"); res.json({ employees: rows.rows, roles, jobTitles }); }
   catch (error) { req.log.error({ err: error }, "Staff list failed"); res.status(500).json({ error: "تعذر تحميل الموظفين" }); }
 });
 router.post("/admin/staff", async (req, res): Promise<void> => {
@@ -102,10 +127,11 @@ router.post("/admin/staff", async (req, res): Promise<void> => {
     const username = String(req.body?.username || "").trim().toLowerCase();
     const password = String(req.body?.password || "");
     const role = String(req.body?.role || "");
-    if (name.length < 2 || !/^[a-zA-Z0-9_.-]{3,32}$/.test(username) || password.length < 10 || !roles.includes(role as Role)) {
+    const jobTitle = String(req.body?.jobTitle || "").trim();
+    if (name.length < 2 || !/^[a-zA-Z0-9_.-]{3,32}$/.test(username) || password.length < 10 || !roles.includes(role as Role) || !jobTitles.includes(jobTitle as typeof jobTitles[number])) {
       res.status(400).json({ error: "تحقق من الاسم واسم المستخدم (3-32 حرفاً) وكلمة المرور (10 أحرف على الأقل) والصلاحية" }); return;
     }
-    const result = await pool.query("INSERT INTO restaurant_staff(name,username,password_hash,role) VALUES($1,$2,$3,$4) RETURNING id,name,username,role,active,created_at", [name, username, await passwordHash(password), role]);
+    const result = await pool.query("INSERT INTO restaurant_staff(name,username,password_hash,role,job_title) VALUES($1,$2,$3,$4,$5) RETURNING id,name,username,role,job_title,active,created_at", [name, username, await passwordHash(password), role, jobTitle]);
     res.status(201).json({ employee: result.rows[0] });
   } catch (error: any) { if (error?.code === "23505") { res.status(409).json({ error: "اسم المستخدم مستخدم بالفعل" }); return; } req.log.error({ err: error }, "Staff creation failed"); res.status(500).json({ error: "تعذر إنشاء حساب الموظف" }); }
 });
@@ -116,8 +142,9 @@ router.patch("/admin/staff/:id", async (req, res): Promise<void> => {
     const id = Number(req.params.id);
     const active = req.body?.active;
     const role = req.body?.role;
-    if (!Number.isInteger(id) || id < 1 || (active === undefined && role === undefined) || (role !== undefined && !roles.includes(role))) { res.status(400).json({ error: "بيانات التعديل غير صحيحة" }); return; }
-    const result = await pool.query("UPDATE restaurant_staff SET active=COALESCE($1,active), role=COALESCE($2,role), updated_at=NOW() WHERE id=$3 RETURNING id,name,username,role,active", [typeof active === "boolean" ? active : null, role || null, id]);
+    const jobTitle = req.body?.jobTitle;
+    if (!Number.isInteger(id) || id < 1 || (active === undefined && role === undefined && jobTitle === undefined) || (role !== undefined && !roles.includes(role)) || (jobTitle !== undefined && !jobTitles.includes(jobTitle))) { res.status(400).json({ error: "بيانات التعديل غير صحيحة" }); return; }
+    const result = await pool.query("UPDATE restaurant_staff SET active=COALESCE($1,active), role=COALESCE($2,role), job_title=COALESCE($3,job_title), updated_at=NOW() WHERE id=$4 RETURNING id,name,username,role,job_title,active", [typeof active === "boolean" ? active : null, role || null, jobTitle || null, id]);
     if (!result.rowCount) { res.status(404).json({ error: "الموظف غير موجود" }); return; }
     if (active === false) await pool.query("DELETE FROM staff_sessions WHERE staff_id=$1", [id]);
     res.json({ employee: result.rows[0] });

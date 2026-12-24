@@ -70,8 +70,8 @@ const adminSections = [
   { title: 'المالية', description: 'الإيرادات والمصروفات', href: '/admin/finance', icon: Wallet, color: '#16a34a' },
   { title: 'المطبخ', description: 'تجهيز الطلبات', href: '/kitchen', icon: ChefHat, color: '#dc2626' },
   { title: 'الموظفون', description: 'إدارة فريق العمل', href: '/admin/staff', icon: Users, color: '#7c3aed' },
-  { title: 'بوابة الموظفين', description: 'خدمات الموظفين', href: '/admin/staff-portal', icon: UserCog, color: '#0d9488' },
-  { title: 'الموارد البشرية', description: 'متابعة شؤون الموظفين', href: '/admin/hr-dashboard', icon: CalendarDays, color: '#9333ea' },
+  { title: 'بوابة الموظفين', description: 'خدمات الموظفين', href: '/staff', icon: UserCog, color: '#0d9488' },
+  { title: 'الموارد البشرية', description: 'متابعة شؤون الموظفين', href: '/admin/hr', icon: CalendarDays, color: '#9333ea' },
   { title: 'الرواتب', description: 'إدارة الرواتب', href: '/admin/payroll', icon: Wallet, color: '#ca8a04' },
   { title: 'المساعد', description: 'المساعد الذكي', href: '/admin/assistant', icon: Bot, color: '#4f46e5' },
 ];
