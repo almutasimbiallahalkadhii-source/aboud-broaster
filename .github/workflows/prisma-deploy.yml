@@ -33,4 +33,4 @@ jobs:
         with:
           install-command: pnpm install --frozen-lockfile
           module: module.mjs
-          build-command: pnpm run build
+         build-command: "PORT=5174 BASE_PATH=/ pnpm run build"
