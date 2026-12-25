@@ -141,6 +141,10 @@ overrides:
   '@expo/ngrok-bin>@expo/ngrok-bin-win32-x64': '-'
   '@esbuild-kit/esm-loader': npm:tsx@^4.21.0
   esbuild: 0.27.3
+  '@effect/platform-bun': 4.2.0
+  '@effect/platform-node': 4.2.0
+  '@effect/platform-node-shared': 4.2.0
+  effect: 4.2.0
 
 importers:
 
@@ -693,7 +697,7 @@ packages:
   '@alchemy.run/node-utils@2.0.0-beta.88':
     resolution: {integrity: sha512-0E47MUF4WMUVf7QFlTyGRXLnKcc6+dwQCmi11pyWnTX6nGwp+utWsoFJtzlrHWoiaqpsQZ9DaBsI3YyA1fvqwg==}
     peerDependencies:
-      effect: ~4.2.0
+      effect: 4.2.0
 
   '@alchemy.run/sigil@0.1.0-alpha.5':
     resolution: {integrity: sha512-cd8fLeGVMfSK+8aptKcfRJ8Wop30FotAMU5EYi2wED5j5r3Paqni1DiJxivenSDRbhw+O4XIn5QAlA0Eyi1roQ==}
@@ -819,27 +823,27 @@ packages:
   '@distilled.cloud/aws4signer@1.0.0-rc.24':
     resolution: {integrity: sha512-SHb1qzMDpo1633Zl0sfMTY70PEhok4eny7E1O+vwbegjGkqdow9EWFezXiEvZf6CWoGdRjx7VmW+TvrScu14qg==}
     peerDependencies:
-      effect: ~4.2.0
+      effect: 4.2.0
 
   '@distilled.cloud/core@1.0.0-rc.24':
     resolution: {integrity: sha512-ysb3aRgsY6k3gcBghyg76njm/Qw6mzrwvbDfAfw6w0x56n5dw2sOxIuYHoNyIZGH2EsGrn/l8JaSKwhd5vozQg==}
     peerDependencies:
-      effect: ~4.2.0
+      effect: 4.2.0
 
   '@distilled.cloud/prisma@1.0.0-rc.24':
     resolution: {integrity: sha512-MH1bEVYqcf4DsDV1/J/sorErhCWQTzNoGngrb4QTB86hj4vWf7epu3udurcFHwEzuqWhazTHLz+1YORgH6PVew==}
     peerDependencies:
-      effect: ~4.2.0
+      effect: 4.2.0
 
   '@distilled.cloud/s3@1.0.0-rc.24':
     resolution: {integrity: sha512-qqn7g5suKj8Q7vGeJ0pqOlfov9Hxo7rvowsKd864a4cnbUCTFJkK2/bxpC6wMPfvkczXoZP6YABDuW9gutOuoQ==}
     peerDependencies:
-      effect: ~4.2.0
+      effect: 4.2.0
 
   '@distilled.cloud/upload@1.0.0-rc.24':
     resolution: {integrity: sha512-PgYiYlAsi4l6dfTuZNKsmsoI73MLeaExdpNBCIzKmMOXJESYXsREzxkNxnW0krYP31LCv5WdQYlWAZQQWhTkIQ==}
     peerDependencies:
-      effect: ~4.2.0
+      effect: 4.2.0
 
   '@drizzle-team/brocli@0.10.2':
     resolution: {integrity: sha512-z33Il7l5dKjUgGULTqBsQBQwckHh5AbIuxhdsIxDDiZAzBOrZO6q9ogcWC65kU382AfynTfgNumVcNIjuIua6w==}
@@ -847,19 +851,19 @@ packages:
   '@effect/platform-bun@4.2.0':
     resolution: {integrity: sha512-cfkZD1TAMFbLqujyMjTrMKiawBS3I6Yaf8piaGXdZvGSyMXYjnGoQaqxi0RB8BG53MWnGnEgprWgQUm/8Rzd9w==}
     peerDependencies:
-      effect: ^4.2.0
+      effect: 4.2.0
 
   '@effect/platform-node-shared@4.2.0':
     resolution: {integrity: sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.2.0
+      effect: 4.2.0
 
   '@effect/platform-node@4.2.0':
     resolution: {integrity: sha512-WkG7WrPHMqwt4qEZJ7areQD3jrCqErPsfcwpi/qqgC2aw5ylkIf5iabNxKxzVyyqkkrM6Dmp5BKwZZ+9SXQKHw==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.2.0
+      effect: 4.2.0
       redis: '>=5.1.0 <7.0.0'
 
   '@electric-sql/pglite-socket@0.1.3':
@@ -2491,9 +2495,9 @@ packages:
     hasBin: true
     peerDependencies:
       '@alchemy.run/frontend-frameworks': 2.0.0-beta.88
-      '@effect/platform-bun': ~4.2.0
-      '@effect/platform-node': ~4.2.0
-      effect: ~4.2.0
+      '@effect/platform-bun': 4.2.0
+      '@effect/platform-node': 4.2.0
+      effect: 4.2.0
       vite: ^7.0.0 || ^8.0.0
       ws: ^8.21.0
     peerDependenciesMeta:
@@ -4316,6 +4320,7 @@ packages:
 
   tw-animate-css@1.4.0:
     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+    deprecated: Versions prior to 1.5.0 are no longer maintained. Please update to version 1.5.0+
 
   typanion@3.14.0:
     resolution: {integrity: sha512-ZW/lVMRabETuYCd9O9ZvMhAh8GslSqaUjxmK/JLPCh6l73CvLBiuXswj/+7LdnWOgYsQ130FqLzFz5aGT4I3Ug==}

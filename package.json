@@ -27,13 +27,5 @@
     "prettier": "^3.9.6",
     "prisma": "8.0.1",
     "typescript": "~5.9.3"
-  },
-  "pnpm": {
-    "overrides": {
-      "@effect/platform-bun": "4.2.0",
-      "@effect/platform-node": "4.2.0",
-      "@effect/platform-node-shared": "4.2.0",
-      "effect": "4.2.0"
-    }
   }
 }
