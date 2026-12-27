@@ -211,6 +211,10 @@ async function runBootstrap(): Promise<void> {
     )
   `);
 
+  // Older databases created `orders` before driver assignment existed. Additive and
+  // nullable, so existing rows are left untouched.
+  await pool.query("ALTER TABLE IF EXISTS orders ADD COLUMN IF NOT EXISTS assigned_staff_id BIGINT");
+
   schemaReady = true;
 }
 
