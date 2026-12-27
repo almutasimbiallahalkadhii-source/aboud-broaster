@@ -1131,9 +1131,31 @@ function Home() {
   const [selectedCategory, setSelectedCategory] = useState<MenuCategory | null>(null);
   const [cartPulse, setCartPulse] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
-  const [orderNumber, setOrderNumber] = useState<number | null>(null);
-  const [orderSucceeded, setOrderSucceeded] = useState(false);
-  const [trackedOrder, setTrackedOrder] = useState<TrackedOrder | null>(null);
+  const [deliveryFee, setDeliveryFee] = useState(500);
+  const [orderNumber, setOrderNumber] = useState<number | null>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('aboud-broaster-tracked-order') ?? 'null') as TrackedOrder | null;
+      return saved && typeof saved.orderNumber === 'number' ? saved.orderNumber : null;
+    } catch {
+      return null;
+    }
+  });
+  const [trackedOrder, setTrackedOrder] = useState<TrackedOrder | null>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('aboud-broaster-tracked-order') ?? 'null') as TrackedOrder | null;
+      return saved && typeof saved.orderNumber === 'number' && saved.customer?.phone ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [orderSucceeded, setOrderSucceeded] = useState<boolean>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('aboud-broaster-tracked-order') ?? 'null') as TrackedOrder | null;
+      return Boolean(saved && typeof saved.orderNumber === 'number' && saved.customer?.phone && !['delivered', 'cancelled'].includes(saved.status));
+    } catch {
+      return false;
+    }
+  });
   const [isOrderSummaryExpanded, setIsOrderSummaryExpanded] = useState(false);
   const [isSendingOrder, setIsSendingOrder] = useState(false);
   const [sendError, setSendError] = useState('');
@@ -1147,10 +1169,18 @@ function Home() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  // Products managed in the admin panel become the live customer menu.
+  // Products and delivery fee managed in the admin panel become the live customer menu.
   // Keep the bundled catalog as a safe fallback if the API/database is unavailable.
   useEffect(() => {
     let cancelled = false;
+    fetch('/api/settings/public')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((settings: { deliveryFee?: number } | null) => {
+        if (!cancelled && settings && Number.isInteger(settings.deliveryFee) && Number(settings.deliveryFee) >= 0) {
+          setDeliveryFee(Number(settings.deliveryFee));
+        }
+      })
+      .catch(() => { /* Keep default delivery fee on API failure. */ });
     fetch('/api/products')
       .then((response) => { if (!response.ok) throw new Error('menu unavailable'); return response.json(); })
       .then((data: { products?: Array<{ id: number; name: string; category: string; description: string; price: number; imageUrl?: string }> }) => {
@@ -1238,10 +1268,22 @@ function Home() {
     };
   }, [orderSucceeded, trackedOrder?.orderNumber, trackedOrder?.customer.phone]);
 
+  useEffect(() => {
+    try {
+      if (trackedOrder) {
+        window.localStorage.setItem('aboud-broaster-tracked-order', JSON.stringify(trackedOrder));
+      } else {
+        window.localStorage.removeItem('aboud-broaster-tracked-order');
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [trackedOrder]);
+
   const cartQuantities = useMemo(() => new Map(items.map((item) => [item.id, item.quantity])), [items]);
   const totalItems = useMemo(() => items.reduce((sum, item) => sum + item.quantity, 0), [items]);
   const subtotal = useMemo(() => items.reduce((sum, item) => sum + item.price * item.quantity, 0), [items]);
-  const delivery = items.length > 0 ? 500 : 0;
+  const delivery = items.length > 0 ? deliveryFee : 0;
   const total = subtotal + delivery;
 
   const clearSubmissionState = () => {
@@ -1475,12 +1517,16 @@ function Home() {
         // The sent-order confirmation is already stored in component state.
       }
     } catch (error) {
-      const status = (error as { status?: number } | null)?.status;
-      if (status === 502) {
-        setSendError('ط±ظپط¶ Telegram ط§ط³طھظ„ط§ظ… ط§ظ„ط±ط³ط§ظ„ط©طŒ ظ„ط°ظ„ظƒ ظ„ظ… ظٹطھظ… طھط£ظƒظٹط¯ ط§ظ„ط·ظ„ط¨. ظٹظ…ظƒظ†ظƒ ط¥ط¹ط§ط¯ط© ط§ظ„ظ…طط§ظˆظ„ط©.');
+      const apiError = error as { status?: number; data?: { error?: string } } | null;
+      const serverMessage = typeof apiError?.data?.error === 'string' ? apiError.data.error : '';
+      if (apiError?.status === 400 && serverMessage) {
+        setSendError(serverMessage);
+        setCanRetry(true);
+      } else if (apiError?.status === 429) {
+        setSendError(serverMessage || 'تم إرسال محاولات كثيرة خلال وقت قصير. انتظر دقيقة ثم حاول مجدداً.');
         setCanRetry(true);
       } else {
-        setSendError('تعذر تأكيد وصول الطلب. لا تعِد إرساله قبل التأكد من المطعم.');
+        setSendError(serverMessage || 'تعذر تأكيد وصول الطلب. لا تعِد إرساله قبل التأكد من المطعم.');
         setCanRetry(false);
       }
     } finally {
@@ -1491,6 +1537,11 @@ function Home() {
   const finishOrderSuccess = () => {
     setOrderSucceeded(false);
     setTrackedOrder(null);
+    try {
+      window.localStorage.removeItem('aboud-broaster-tracked-order');
+    } catch {
+      // Ignore storage errors.
+    }
     setIsOrderSummaryExpanded(false);
     setOrderNumber(null);
     setCustomer({ name: '', phone: '', address: '', notes: '' });
@@ -2224,7 +2275,7 @@ function Home() {
           <button type="button" className="image-preview-close" onClick={() => setImagePreviewCategory(null)} aria-label="إغلاق الصورة"><X size={20} /></button>
           <img
             src={getCategoryImageUrl(imagePreviewCategory)}
-            alt={`صورة ${categories.find((item) => item.id === imagePreviewCategory)?.name ?? 'ط§ظ„ظˆط¬ط¨ط©'}`}
+            alt={`صورة ${categories.find((item) => item.id === imagePreviewCategory)?.name ?? 'الوجبة'}`}
             onClick={(event) => event.stopPropagation()}
           />
         </div>
@@ -2321,7 +2372,7 @@ function Home() {
           type="button"
           className={`floating-cart ${cartPulse ? 'floating-cart--bump' : ''}`}
           onClick={scrollToCart}
-          aria-label={items.length === 0 ? '����� �����' : `فتح السلɡ ${totalItems} منتجاʡ الإجمالي ${formatPrice(total)} ريال`}
+          aria-label={items.length === 0 ? 'السلة فارغة' : `فتح السلة، ${totalItems} منتجات، الإجمالي ${formatPrice(total)} ريال`}
           data-testid="button-floating-cart"
         >
           <span className="floating-cart-icon"><ShoppingBag size={20} strokeWidth={1.9} /></span>

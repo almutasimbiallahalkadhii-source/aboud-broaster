@@ -37,28 +37,35 @@ function toError(value: unknown): Error {
 
 function DefaultFallback({ error, resetError }: ErrorFallbackProps) {
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-gray-50 p-6">
-      <div className="max-w-lg w-full text-center">
-        <h1 className="text-xl font-semibold text-gray-900">
-          Something went wrong
+    <div dir="rtl" className="min-h-screen w-full flex items-center justify-center bg-gray-50 p-6">
+      <div className="max-w-lg w-full text-center bg-white rounded-2xl border border-gray-200 p-8 shadow-sm">
+        <h1 className="text-xl font-bold text-gray-900">
+          حدث خطأ غير متوقع
         </h1>
-        <p className="mt-2 text-sm text-gray-600">
-          This part of the app hit an error. The rest of the app is still
-          running.
+        <p className="mt-2 text-sm text-gray-600 leading-relaxed">
+          واجه هذا الجزء من التطبيق مشكلة مؤقتة. يمكنك إعادة المحاولة أو العودة إلى الصفحة الرئيسية.
         </p>
         {/* Dev only: messages can carry API responses and other internals. */}
         {import.meta.env.DEV ? (
-          <pre className="mt-4 overflow-x-auto rounded bg-gray-100 p-3 text-left text-xs text-gray-800">
+          <pre dir="ltr" className="mt-4 overflow-x-auto rounded bg-gray-100 p-3 text-left text-xs text-gray-800">
             {error.message || String(error)}
           </pre>
         ) : null}
-        <button
-          type="button"
-          onClick={resetError}
-          className="mt-4 rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700"
-        >
-          Try again
-        </button>
+        <div className="mt-5 flex items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={resetError}
+            className="rounded-lg bg-gray-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-gray-700"
+          >
+            إعادة المحاولة
+          </button>
+          <a
+            href="/"
+            className="rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100"
+          >
+            الصفحة الرئيسية
+          </a>
+        </div>
       </div>
     </div>
   );

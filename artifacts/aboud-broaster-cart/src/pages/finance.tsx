@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, CalendarDays, Plus, Receipt, Trash2, TrendingUp } from 'lucide-react';
 
+import { getAdminKey, getYemenMonth, getYemenToday, setAdminKey } from '@/lib/auth-storage';
+
 type Expense={id:number;title:string;category:string;amount:number;notes:string;expenseDate:string};
 type Report={from:string;to:string;summary:{revenue:number;orders:number;expenses:number;net:number};expenses:Expense[]};
 const money=(n:number)=>new Intl.NumberFormat('ar-YE').format(n)+' ر.ي';
-const today=new Date().toISOString().slice(0,10);
 export default function FinancePage(){
- const [key,setKey]=useState(()=>sessionStorage.getItem('aboud-admin-key')||''); const [input,setInput]=useState('');
- const [from,setFrom]=useState(today.slice(0,8)+'01'); const [to,setTo]=useState(today); const [data,setData]=useState<Report|null>(null); const [error,setError]=useState(''); const [busy,setBusy]=useState(false);
+ const today=getYemenToday();
+ const [key,setKey]=useState(()=>getAdminKey()); const [input,setInput]=useState('');
+ const [from,setFrom]=useState(`${getYemenMonth()}-01`); const [to,setTo]=useState(today); const [data,setData]=useState<Report|null>(null); const [error,setError]=useState(''); const [busy,setBusy]=useState(false);
  const [title,setTitle]=useState(''); const [category,setCategory]=useState('تشغيل'); const [amount,setAmount]=useState(''); const [notes,setNotes]=useState('');
- async function load(secret=key){if(!secret)return;setBusy(true);setError('');try{const r=await fetch(`/api/admin/finance?from=${from}&to=${to}`,{headers:{'x-admin-key':secret}});const j=await r.json();if(!r.ok)throw new Error(j.error||'تعذر التحميل');setData(j);sessionStorage.setItem('aboud-admin-key',secret);setKey(secret);}catch(e){setError(e instanceof Error?e.message:'حدث خطأ');setData(null)}finally{setBusy(false)}}
+ async function load(secret=key){if(!secret)return;setBusy(true);setError('');try{const r=await fetch(`/api/admin/finance?from=${from}&to=${to}`,{headers:{'x-admin-key':secret}});const j=await r.json();if(!r.ok)throw new Error(j.error||'تعذر التحميل');setData(j);setAdminKey(secret);setKey(secret);}catch(e){setError(e instanceof Error?e.message:'حدث خطأ');setData(null)}finally{setBusy(false)}}
  useEffect(()=>{if(key)void load(key)},[]);
  async function add(e:React.FormEvent){e.preventDefault();setError('');try{const r=await fetch('/api/admin/finance/expenses',{method:'POST',headers:{'content-type':'application/json','x-admin-key':key},body:JSON.stringify({title,category,amount:Number(amount),notes,expenseDate:today})});const j=await r.json();if(!r.ok)throw new Error(j.error||'تعذر الحفظ');setTitle('');setAmount('');setNotes('');await load()}catch(e){setError(e instanceof Error?e.message:'حدث خطأ')}}
  async function remove(id:number){if(!confirm('هل تريد حذف هذا المصروف؟'))return;try{const r=await fetch(`/api/admin/finance/expenses/${id}`,{method:'DELETE',headers:{'x-admin-key':key}});if(!r.ok)throw new Error('تعذر حذف المصروف');await load()}catch(e){setError(e instanceof Error?e.message:'حدث خطأ')}}

@@ -6,6 +6,12 @@ import {
   Utensils, CalendarClock
 } from 'lucide-react';
 
+import {
+  clearStaffToken,
+  getStaffToken,
+  setStaffToken,
+} from '@/lib/auth-storage';
+
 type KitchenOrder = {
   id: number;
   orderNumber: number | null;
@@ -73,9 +79,7 @@ function orderAge(date: string) {
 }
 
 export default function KitchenPage() {
-  const [token, setToken] = useState(
-    () => sessionStorage.getItem('aboud-kitchen-token') || ''
-  );
+  const [token, setToken] = useState(() => getStaffToken());
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
@@ -151,7 +155,7 @@ export default function KitchenPage() {
       });
 
       if (response.status === 401 || response.status === 403) {
-        sessionStorage.removeItem('aboud-kitchen-token');
+        clearStaffToken();
         setToken('');
         setOrders([]);
         throw new Error('انتهت صلاحية الدخول أو لا تملك صلاحية المطبخ');
@@ -190,7 +194,7 @@ export default function KitchenPage() {
         list.filter(order => activeStatuses.includes(order.status))
       );
 
-      sessionStorage.setItem('aboud-kitchen-token', secret);
+      setStaffToken(secret);
       setLastUpdated(new Date());
     } catch (e) {
       setError(e instanceof Error ? e.message : 'حدث خطأ');
@@ -248,7 +252,7 @@ export default function KitchenPage() {
       const result = await response.json();
 
       if (response.status === 401 || response.status === 403) {
-        sessionStorage.removeItem('aboud-kitchen-token');
+        clearStaffToken();
         setToken('');
         setOrders([]);
         throw new Error('ليس لديك صلاحية لتنفيذ هذا الإجراء');
@@ -316,16 +320,13 @@ export default function KitchenPage() {
               }
 
               if (
-                result.employee?.role !== 'kitchen' ||
+                (result.employee?.role !== 'kitchen' && result.employee?.role !== 'manager') ||
                 !result.token
               ) {
                 throw new Error('هذا الحساب ليس حساب مطبخ');
               }
 
-              sessionStorage.setItem(
-                'aboud-kitchen-token',
-                result.token
-              );
+              setStaffToken(result.token);
               setPassword('');
               setToken(result.token);
             } catch (e) {
@@ -1042,7 +1043,7 @@ export default function KitchenPage() {
                     },
                   });
                 } finally {
-                  sessionStorage.removeItem('aboud-kitchen-token');
+                  clearStaffToken();
                   setToken('');
                   setOrders([]);
                 }

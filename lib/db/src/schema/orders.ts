@@ -1,4 +1,16 @@
-import { doublePrecision, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  check,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
 
 export const orderCountersTable = pgTable("order_counters", {
   key: text("key").primaryKey(),
@@ -11,7 +23,7 @@ export const ordersTable = pgTable(
     id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
     orderNumber: integer("order_number"),
     idempotencyKey: text("idempotency_key").notNull(),
-    status: text("status").notNull().default("sending"),
+    status: text("status").notNull().default("received"),
     customerName: text("customer_name").notNull(),
     customerPhone: text("customer_phone").notNull(),
     address: text("address").notNull().default(""),
@@ -23,11 +35,20 @@ export const ordersTable = pgTable(
     deliveryFee: integer("delivery_fee").notNull(),
     total: integer("total").notNull(),
     telegramMessageId: integer("telegram_message_id"),
+    assignedStaffId: bigint("assigned_staff_id", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     orderNumberUnique: uniqueIndex("orders_order_number_unique").on(table.orderNumber),
     idempotencyKeyUnique: uniqueIndex("orders_idempotency_key_unique").on(table.idempotencyKey),
+    statusIdx: index("orders_status_idx").on(table.status),
+    createdAtIdx: index("orders_created_at_idx").on(table.createdAt),
+    customerPhoneIdx: index("orders_customer_phone_idx").on(table.customerPhone),
+    assignedStaffIdx: index("orders_assigned_staff_id_idx").on(table.assignedStaffId),
+    statusCheck: check(
+      "orders_status_check",
+      sql`${table.status} IN ('received', 'preparing', 'ready', 'sending', 'delivered', 'cancelled', 'failed', 'unknown')`,
+    ),
   }),
 );
 

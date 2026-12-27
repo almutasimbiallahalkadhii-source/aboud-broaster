@@ -3,8 +3,10 @@ import {
   ArrowRight, Bell, CheckCircle2, ClipboardList, Clock3, LogOut,
   MapPin, RefreshCw, ShieldCheck, TrendingUp, ChefHat, Truck,
   XCircle, Search, Package, BarChart3, Wallet, Users, UserCog,
-  CalendarDays, Filter, Bot, LayoutDashboard
+  CalendarDays, Filter, Bot, LayoutDashboard, ExternalLink, Save
 } from 'lucide-react';
+import { Link } from 'wouter';
+import { buildGoogleMapsUrl, clearAdminKey, getAdminKey, setAdminKey } from '@/lib/auth-storage';
 
 type Order = {
   id: number;
@@ -13,12 +15,15 @@ type Order = {
   customerName: string;
   customerPhone: string;
   address: string;
+  notes?: string;
   latitude: number;
   longitude: number;
   items: Array<{ name: string; quantity: number; lineTotal: number }>;
   subtotal: number;
   deliveryFee: number;
   total: number;
+  assignedStaffId?: number | null;
+  assignedStaffName?: string | null;
   createdAt: string;
 };
 
@@ -38,10 +43,10 @@ const statuses: Record<string, string> = {
   received: 'طلب جديد',
   preparing: 'قيد التجهيز',
   ready: 'جاهز للتسليم',
+  sending: 'قيد التوصيل',
   delivered: 'تم التسليم',
   cancelled: 'ملغي',
   sent: 'مستلم',
-  sending: 'قيد الإرسال',
   unknown: 'بحاجة للتحقق',
   failed: 'فشل الإرسال',
 };
@@ -51,6 +56,7 @@ const statusFilters = [
   { value: 'received', label: 'طلبات جديدة' },
   { value: 'preparing', label: 'قيد التجهيز' },
   { value: 'ready', label: 'جاهزة للتسليم' },
+  { value: 'sending', label: 'قيد التوصيل' },
   { value: 'delivered', label: 'تم التسليم' },
   { value: 'cancelled', label: 'ملغاة' },
   { value: 'failed', label: 'فشل الإرسال' },
@@ -59,27 +65,27 @@ const statusFilters = [
 const nextActions = [
   { value: 'preparing', label: 'بدء التجهيز', icon: ChefHat },
   { value: 'ready', label: 'جاهز', icon: CheckCircle2 },
-  { value: 'delivered', label: 'تم التسليم', icon: Truck },
+  { value: 'sending', label: 'خروج للتوصيل', icon: Truck },
+  { value: 'delivered', label: 'تم التسليم', icon: CheckCircle2 },
   { value: 'cancelled', label: 'إلغاء', icon: XCircle },
 ];
 
 const adminSections = [
   { title: 'التحليلات', description: 'المبيعات وأداء المطعم', href: '/admin/analytics', icon: BarChart3, color: '#2563eb' },
   { title: 'المنتجات', description: 'الأصناف والأسعار', href: '/admin/products', icon: Package, color: '#ea580c' },
-  { title: 'المخزون', description: 'المكونات والكميات', href: '/admin/inventory', icon: ClipboardList, color: '#0891b2' },
+  { title: 'المخزون والوصفات', description: 'المكونات والربحية', href: '/admin/inventory', icon: ClipboardList, color: '#0891b2' },
   { title: 'المالية', description: 'الإيرادات والمصروفات', href: '/admin/finance', icon: Wallet, color: '#16a34a' },
   { title: 'المطبخ', description: 'تجهيز الطلبات', href: '/kitchen', icon: ChefHat, color: '#dc2626' },
+  { title: 'التوصيل', description: 'شاشة المندوبين', href: '/delivery', icon: Truck, color: '#0f766e' },
   { title: 'الموظفون', description: 'إدارة فريق العمل', href: '/admin/staff', icon: Users, color: '#7c3aed' },
   { title: 'بوابة الموظفين', description: 'خدمات الموظفين', href: '/staff', icon: UserCog, color: '#0d9488' },
   { title: 'الموارد البشرية', description: 'متابعة شؤون الموظفين', href: '/admin/hr', icon: CalendarDays, color: '#9333ea' },
-  { title: 'الرواتب', description: 'إدارة الرواتب', href: '/admin/payroll', icon: Wallet, color: '#ca8a04' },
+  { title: 'الرواتب', description: 'إدارة الرواتب والسلف', href: '/admin/payroll', icon: Wallet, color: '#ca8a04' },
   { title: 'المساعد', description: 'المساعد الذكي', href: '/admin/assistant', icon: Bot, color: '#4f46e5' },
 ];
 
 export default function AdminPage() {
-  const [key, setKey] = useState(
-    () => sessionStorage.getItem('aboud-admin-key') || ''
-  );
+  const [key, setKey] = useState(() => getAdminKey());
   const [input, setInput] = useState('');
   const [data, setData] = useState<Summary | null>(null);
   const [error, setError] = useState('');
@@ -87,32 +93,69 @@ export default function AdminPage() {
   const [updating, setUpdating] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [deliveryFeeInput, setDeliveryFeeInput] = useState('500');
+  const [settingsMessage, setSettingsMessage] = useState('');
 
-  async function load(secret = key) {
+  async function load(secret = key, silent = false) {
     if (!secret) return;
 
-    setLoading(true);
-    setError('');
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
 
     try {
-      const response = await fetch('/api/admin/summary', {
-        headers: { 'x-admin-key': secret },
-      });
+      const [summaryRes, settingsRes] = await Promise.all([
+        fetch('/api/admin/summary', { headers: { 'x-admin-key': secret } }),
+        fetch('/api/admin/settings', { headers: { 'x-admin-key': secret } }),
+      ]);
 
-      const result = await response.json();
+      const result = await summaryRes.json().catch(() => ({}));
 
-      if (!response.ok) {
+      if (!summaryRes.ok) {
         throw new Error(result.error || 'تعذر الدخول');
       }
 
+      if (settingsRes.ok) {
+        const s = await settingsRes.json().catch(() => null);
+        if (s && Number.isInteger(s.deliveryFee)) {
+          setDeliveryFeeInput(String(s.deliveryFee));
+        }
+      }
+
       setData(result);
-      sessionStorage.setItem('aboud-admin-key', secret);
+      setAdminKey(secret);
       setKey(secret);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'حدث خطأ');
-      setData(null);
+      if (!silent) {
+        setError(e instanceof Error ? e.message : 'حدث خطأ');
+        setData(null);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+    }
+  }
+
+  async function saveDeliveryFee(e: React.FormEvent) {
+    e.preventDefault();
+    setSettingsMessage('');
+    setError('');
+    try {
+      const response = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-key': key,
+        },
+        body: JSON.stringify({ deliveryFee: Number(deliveryFeeInput) }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.error || 'تعذر حفظ رسوم التوصيل');
+      }
+      setSettingsMessage(`تم حفظ رسوم التوصيل: ${result.deliveryFee} ر.ي`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات');
     }
   }
 
@@ -150,6 +193,12 @@ export default function AdminPage() {
   useEffect(() => {
     if (key) void load(key);
   }, []);
+
+  useEffect(() => {
+    if (!key || !data) return;
+    const timer = window.setInterval(() => void load(key, true), 15000);
+    return () => window.clearInterval(timer);
+  }, [key, Boolean(data)]);
 
   const filteredOrders = useMemo(() => {
     if (!data) return [];
@@ -243,7 +292,7 @@ export default function AdminPage() {
             <button
               className="admin-icon-button"
               onClick={() => {
-                sessionStorage.removeItem('aboud-admin-key');
+                clearAdminKey();
                 setData(null);
                 setKey('');
               }}
@@ -338,7 +387,7 @@ export default function AdminPage() {
               const Icon = section.icon;
 
               return (
-                <a
+                <Link
                   key={section.href}
                   href={section.href}
                   style={{
@@ -393,10 +442,43 @@ export default function AdminPage() {
                       {section.description}
                     </small>
                   </span>
-                </a>
+                </Link>
               );
             })}
           </div>
+        </section>
+
+        <section className="admin-orders" style={{ marginBottom: 22 }}>
+          <div className="admin-section-heading">
+            <div>
+              <span className="admin-eyebrow">DELIVERY SETTINGS</span>
+              <h2>إعدادات التوصيل</h2>
+              <p>حدّد رسوم التوصيل المطبقة تلقائياً على الطلبات الجديدة.</p>
+            </div>
+          </div>
+          <form
+            onSubmit={saveDeliveryFee}
+            style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'end', marginTop: 14 }}
+          >
+            <label style={{ display: 'grid', gap: 6, fontSize: 13 }}>
+              رسوم التوصيل (ريال يمني)
+              <input
+                type="number"
+                min="0"
+                max="50000"
+                step="50"
+                value={deliveryFeeInput}
+                onChange={e => setDeliveryFeeInput(e.target.value)}
+                style={{ padding: '10px 12px', border: '1px solid #ddd', borderRadius: 10, width: 180 }}
+              />
+            </label>
+            <button type="submit" className="admin-refresh">
+              <Save size={16} /> حفظ الرسوم
+            </button>
+            {settingsMessage && (
+              <span style={{ color: '#15803d', fontSize: 13, fontWeight: 700 }}>{settingsMessage}</span>
+            )}
+          </form>
         </section>
 
         <section className="admin-orders">
@@ -541,7 +623,7 @@ export default function AdminPage() {
                   <div className="admin-customer">
                     <strong>{o.customerName}</strong>
 
-                    <a href={`tel:${o.customerPhone}`}>
+                    <a href={`tel:${o.customerPhone}`} dir="ltr">
                       {o.customerPhone}
                     </a>
 
@@ -549,6 +631,31 @@ export default function AdminPage() {
                       <span>
                         <MapPin size={14} />
                         {o.address}
+                      </span>
+                    )}
+
+                    {buildGoogleMapsUrl(o.latitude, o.longitude) && (
+                      <a
+                        href={buildGoogleMapsUrl(o.latitude, o.longitude)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#2563eb' }}
+                      >
+                        <ExternalLink size={13} />
+                        موقع العميل على الخريطة
+                      </a>
+                    )}
+
+                    {o.assignedStaffName && (
+                      <span>
+                        <Truck size={14} />
+                        المندوب: {o.assignedStaffName}
+                      </span>
+                    )}
+
+                    {o.notes && (
+                      <span style={{ color: '#9a3412' }}>
+                        ملاحظات: {o.notes}
                       </span>
                     )}
                   </div>
@@ -570,17 +677,12 @@ export default function AdminPage() {
                       {o.status !== 'delivered' &&
                         o.status !== 'cancelled' &&
                         nextActions
-                          .filter(
-                            action =>
-                              !(
-                                o.status === 'ready' &&
-                                action.value === 'preparing'
-                              ) &&
-                              !(
-                                o.status === 'preparing' &&
-                                action.value === 'preparing'
-                              )
-                          )
+                          .filter(action => {
+                            if (action.value === o.status) return false;
+                            if (o.status === 'ready' && action.value === 'preparing') return false;
+                            if (o.status === 'sending' && ['preparing', 'ready'].includes(action.value)) return false;
+                            return true;
+                          })
                           .map(action => {
                             const Icon = action.icon;
 

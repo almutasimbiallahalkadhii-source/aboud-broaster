@@ -1,40 +1,55 @@
-
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Router, type IRouter } from "express";
 import { CreateOrderBody, CreateOrderResponse } from "@workspace/api-zod";
-import { db, orderCountersTable, ordersTable } from "@workspace/db";
+import { db, orderCountersTable, ordersTable, pool } from "@workspace/db";
+import { DEFAULT_DELIVERY_FEE, ensureDatabaseSchema, getDeliveryFee } from "../lib/db-bootstrap";
 import { menuCatalog } from "../lib/menu-catalog";
-import { orderEvents } from "../lib/order-events";
-import { pool } from "@workspace/db";
+import { emitNewOrder } from "../lib/order-events";
+import { isInsideSanaaDeliveryZone } from "../lib/sanaa-boundary";
 
 const router: IRouter = Router();
 const COUNTER_KEY = "restaurant";
-const DELIVERY_FEE = 500;
+const MAX_ITEM_QUANTITY = 20;
 const oneLine = (value: string) => value.replace(/[\r\n\t]+/g, " ").trim();
+const normalizePhone = (value: string) => value.replace(/[^\d]/g, "");
+
+// Public storefront configuration (editable delivery fee from DB).
+router.get("/settings/public", async (_req, res): Promise<void> => {
+  const deliveryFee = await getDeliveryFee();
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    deliveryFee,
+    currency: "ر.ي",
+    timezone: "Asia/Aden",
+  });
+});
 
 // Public customer tracking: order number + the phone used at checkout are both required.
 router.get("/orders/:orderNumber/status", async (req, res): Promise<void> => {
   const orderNumber = Number(req.params.orderNumber);
   const phone = typeof req.query.phone === "string" ? req.query.phone.trim() : "";
+  const normalizedPhone = normalizePhone(phone);
 
-  if (!Number.isSafeInteger(orderNumber) || orderNumber < 1001 || phone.length < 7 || phone.length > 20) {
+  if (!Number.isSafeInteger(orderNumber) || orderNumber < 1001 || normalizedPhone.length < 7 || phone.length > 20) {
     res.status(400).json({ error: "بيانات متابعة الطلب غير صحيحة." });
     return;
   }
 
   try {
-    const [order] = await db
-      .select({
-        orderNumber: ordersTable.orderNumber,
-        status: ordersTable.status,
-      })
-      .from(ordersTable)
-      .where(and(
-        eq(ordersTable.orderNumber, orderNumber),
-        eq(ordersTable.customerPhone, phone),
-      ))
-      .limit(1);
+    const result = await pool.query(
+      `SELECT order_number AS "orderNumber", status, updated_at
+       FROM (
+         SELECT order_number, status, created_at AS updated_at,
+                regexp_replace(customer_phone, '[^0-9]', '', 'g') AS normalized_phone
+         FROM orders
+         WHERE order_number = $1
+         LIMIT 1
+       ) o
+       WHERE o.normalized_phone = $2`,
+      [orderNumber, normalizedPhone],
+    );
 
+    const order = result.rows[0];
     res.setHeader("Cache-Control", "no-store");
     if (!order) {
       // Do not reveal whether an order number exists for a different phone.
@@ -60,49 +75,83 @@ router.post("/orders", async (req, res): Promise<void> => {
 
   const { customer, location, items, idempotencyKey } = parsed.data;
 
-  const verifiedItems = [] as Array<{
+  // Enforce Sanaa delivery zone on the server (never trust client-only geofencing).
+  if (!isInsideSanaaDeliveryZone(location.latitude, location.longitude)) {
+    res.status(400).json({ error: "موقع التوصيل خارج نطاق التوصيل المتاح حالياً في صنعاء." });
+    return;
+  }
+
+  await ensureDatabaseSchema().catch((error) => {
+    req.log.warn({ err: error }, "Database schema check skipped during order creation");
+  });
+
+  const verifiedItems: Array<{
     productId: string;
     name: string;
     quantity: number;
     unitPrice: number;
     lineTotal: number;
-  }>;
+  }> = [];
 
   for (const item of items) {
-    let product = menuCatalog[item.productId];
+    if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > MAX_ITEM_QUANTITY) {
+      res.status(400).json({ error: "توجد وجبة غير متاحة أو كمية غير صحيحة." });
+      return;
+    }
 
-    if (!product && /^\d+$/.test(item.productId)) {
-      try {
-        const result = await pool.query(
-          "SELECT name, price FROM restaurant_products WHERE id = $1 AND active = TRUE LIMIT 1",
-          [Number(item.productId)],
+    let product: { id: string; name: string; price: number } | null = null;
+
+    // 1. Database is always the primary source of truth for numeric IDs.
+    if (/^\d+$/.test(item.productId)) {
+      const result = await pool.query(
+        "SELECT id, name, price FROM restaurant_products WHERE id = $1 AND active = TRUE LIMIT 1",
+        [Number(item.productId)],
+      );
+      if (result.rows[0]) {
+        product = {
+          id: String(result.rows[0].id),
+          name: String(result.rows[0].name),
+          price: Number(result.rows[0].price),
+        };
+      }
+    } else {
+      // 2. For legacy slug IDs (fallback catalog), prefer a matching row in DB
+      //    so admin price changes or deactivation take effect immediately.
+      const fallback = menuCatalog[item.productId];
+      if (fallback) {
+        const dbMatch = await pool.query(
+          "SELECT id, name, price, active FROM restaurant_products WHERE name = $1 LIMIT 1",
+          [fallback.name],
         );
-
-        if (result.rows[0]) {
+        if (dbMatch.rows[0]) {
+          if (dbMatch.rows[0].active) {
+            product = {
+              id: String(dbMatch.rows[0].id),
+              name: String(dbMatch.rows[0].name),
+              price: Number(dbMatch.rows[0].price),
+            };
+          } else {
+            product = null; // Explicitly disabled by admin.
+          }
+        } else {
           product = {
-            name: String(result.rows[0].name),
-            price: Number(result.rows[0].price),
+            id: item.productId,
+            name: fallback.name,
+            price: fallback.price,
           };
         }
-      } catch (error) {
-        req.log.error({ err: error }, "Could not validate database product");
       }
     }
 
-    if (
-      !product ||
-      !Number.isInteger(item.quantity) ||
-      item.quantity < 1 ||
-      item.quantity > 30
-    ) {
+    if (!product) {
       res.status(400).json({
-        error: "توجد وجبة غير متاحة أو كمية غير صحيحة.",
+        error: "توجد وجبة غير متاحة حالياً أو تم إيقافها.",
       });
       return;
     }
 
     verifiedItems.push({
-      productId: item.productId,
+      productId: product.id,
       name: product.name,
       quantity: item.quantity,
       unitPrice: product.price,
@@ -110,12 +159,9 @@ router.post("/orders", async (req, res): Promise<void> => {
     });
   }
 
-  const subtotal = verifiedItems.reduce(
-    (sum, item) => sum + item.lineTotal,
-    0,
-  );
-
-  const total = subtotal + DELIVERY_FEE;
+  const deliveryFee = (await getDeliveryFee()) ?? DEFAULT_DELIVERY_FEE;
+  const subtotal = verifiedItems.reduce((sum, item) => sum + item.lineTotal, 0);
+  const total = subtotal + deliveryFee;
 
   let order: typeof ordersTable.$inferSelect;
   let isNewOrder = false;
@@ -175,7 +221,7 @@ router.post("/orders", async (req, res): Promise<void> => {
           longitude: location.longitude,
           items: verifiedItems,
           subtotal,
-          deliveryFee: DELIVERY_FEE,
+          deliveryFee,
           total,
         })
         .returning();
@@ -195,10 +241,12 @@ router.post("/orders", async (req, res): Promise<void> => {
     return;
   }
 
-  // Notify the kitchen only when a genuinely new order was created.
+  // Notify admin/kitchen listeners only when a genuinely new order was created.
   if (isNewOrder) {
-    orderEvents.emit("new-order", {
+    emitNewOrder({
       orderId: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
     });
   }
 
@@ -207,8 +255,7 @@ router.post("/orders", async (req, res): Promise<void> => {
   const chatId = process.env.TELEGRAM_CHAT_ID;
 
   if (botToken && chatId && !order.telegramMessageId) {
-    const price = (n: number) =>
-      new Intl.NumberFormat("en-US").format(n);
+    const price = (n: number) => new Intl.NumberFormat("en-US").format(n);
 
     const message = [
       `🍗 طلب جديد — مطعم عبود بروستر #${order.orderNumber}`,
@@ -222,7 +269,7 @@ router.post("/orders", async (req, res): Promise<void> => {
       ),
       "",
       `الإجمالي: ${price(total)} ر.ي`,
-      `رسوم التوصيل: ${price(DELIVERY_FEE)} ر.ي`,
+      `رسوم التوصيل: ${price(deliveryFee)} ر.ي`,
       `الموقع: https://www.google.com/maps?q=${location.latitude},${location.longitude}`,
       `ملاحظات: ${customer.notes?.trim() || "لا توجد"}`,
     ].join("\n");

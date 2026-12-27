@@ -552,14 +552,15 @@ export default function ProductsPage() {
             </label>
 
             <label className="product-wide">
-              رابط صورة المنتج
+              رابط أو مسار صورة المنتج
               <input
-                type="url"
+                type="text"
                 value={draft.imageUrl}
                 onChange={(e) =>
                   setDraft({ ...draft, imageUrl: e.target.value })
                 }
-                placeholder="https://..."
+                placeholder="https://... أو /images/broast.jpg"
+                dir="ltr"
               />
             </label>
 

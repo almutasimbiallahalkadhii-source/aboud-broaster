@@ -1,82 +1,222 @@
-import { createHash } from "node:crypto";
-import { desc, sql } from "drizzle-orm";
-import { Router, type IRouter, type Request } from "express";
-import { db, ordersTable, pool } from "@workspace/db";
-import { orderEvents } from "../lib/order-events";
+import { Router, type IRouter } from "express";
+import { pool } from "@workspace/db";
+import {
+  getStaffByRole,
+  hasPotentialAuthHeader,
+  isAdminAuthorized,
+  isAdminOrStaffWithPermission,
+} from "../lib/auth";
+import { ensureDatabaseSchema } from "../lib/db-bootstrap";
+import { emitOrderUpdated, orderEvents, type OrderEventPayload } from "../lib/order-events";
 
 const router: IRouter = Router();
 
-function authorized(req: Request) {
-  const configuredKey = process.env.ADMIN_API_KEY;
-  const suppliedKey = req.header("x-admin-key");
+const ALLOWED_STATUSES = [
+  "received",
+  "preparing",
+  "ready",
+  "sending",
+  "delivered",
+  "cancelled",
+] as const;
 
-  return Boolean(
-    configuredKey &&
-      suppliedKey &&
-      suppliedKey.length === configuredKey.length &&
-      suppliedKey === configuredKey,
-  );
-}
+const ADMIN_ALLOWED_TRANSITIONS: Record<string, string[]> = {
+  received: ["preparing", "ready", "sending", "delivered", "cancelled"],
+  preparing: ["ready", "sending", "delivered", "cancelled"],
+  ready: ["sending", "delivered", "cancelled"],
+  sending: ["delivered", "cancelled"],
+  sending_legacy: ["delivered", "cancelled"],
+  unknown: ["received", "preparing", "ready", "sending", "delivered", "cancelled"],
+  failed: ["received", "cancelled"],
+  delivered: [],
+  cancelled: [],
+};
 
-// Validate a kitchen employee session.
-async function kitchenEmployee(req: Request) {
-  const header = req.header("authorization") || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-
-  if (!token) return null;
-
-  const tokenHash = createHash("sha256").update(token).digest("hex");
-
-  const result = await pool.query(
-    `SELECT s.id, s.name, s.username, s.role
-     FROM restaurant_staff s
-     JOIN staff_sessions x ON x.staff_id = s.id
-     WHERE x.token_hash = $1
-       AND x.expires_at > NOW()
-       AND s.active = TRUE`,
-    [tokenHash],
-  );
-
-  const employee = result.rows[0];
-
-  if (!employee || employee.role !== "kitchen") {
-    return null;
+let assignedColumnSupported: boolean | null = null;
+let assignedColumnCheckedAt = 0;
+async function hasAssignedStaffColumn(): Promise<boolean> {
+  if (assignedColumnSupported === true) return true;
+  if (assignedColumnSupported === false && Date.now() - assignedColumnCheckedAt < 60_000) {
+    return false;
   }
-
-  return employee;
-}
-
-// Validate a delivery employee session.
-async function deliveryEmployee(req: Request) {
-  const header = req.header("authorization") || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-
-  if (!token) return null;
-
-  const tokenHash = createHash("sha256").update(token).digest("hex");
-
-  const result = await pool.query(
-    `SELECT s.id, s.name, s.username, s.role
-     FROM restaurant_staff s
-     JOIN staff_sessions x ON x.staff_id = s.id
-     WHERE x.token_hash = $1
-       AND x.expires_at > NOW()
-       AND s.active = TRUE`,
-    [tokenHash],
-  );
-
-  const employee = result.rows[0];
-
-  if (!employee || employee.role !== "delivery") {
-    return null;
+  try {
+    const res = await pool.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'assigned_staff_id'
+       LIMIT 1`,
+    );
+    assignedColumnSupported = Boolean(res.rowCount);
+    assignedColumnCheckedAt = Date.now();
+    return assignedColumnSupported;
+  } catch {
+    return false;
   }
-
-  return employee;
 }
 
-// Real-time notifications for the admin dashboard.
+// Editable restaurant settings (delivery fee).
+router.get("/admin/settings", async (req, res): Promise<void> => {
+  if (!hasPotentialAuthHeader(req)) {
+    res.status(401).json({ error: "غير مصرح بالدخول" });
+    return;
+  }
+  try {
+    const auth = await isAdminOrStaffWithPermission(req, "orders:read");
+    if (!auth.ok) {
+      res.status(401).json({ error: "غير مصرح بالدخول" });
+      return;
+    }
+    await ensureDatabaseSchema();
+    const result = await pool.query(
+      `SELECT delivery_fee AS "deliveryFee", currency, timezone, updated_at AS "updatedAt"
+       FROM restaurant_settings WHERE id = 1 LIMIT 1`,
+    );
+    res.json(result.rows[0] || { deliveryFee: 500, currency: "ر.ي", timezone: "Asia/Aden" });
+  } catch (error) {
+    req.log.error({ err: error }, "Restaurant settings load failed");
+    res.status(500).json({ error: "تعذر تحميل إعدادات المطعم" });
+  }
+});
+
+router.patch("/admin/settings", async (req, res): Promise<void> => {
+  if (!hasPotentialAuthHeader(req)) {
+    res.status(401).json({ error: "غير مصرح بالدخول" });
+    return;
+  }
+  try {
+    const auth = await isAdminOrStaffWithPermission(req, "settings:write");
+    if (!auth.ok) {
+      res.status(401).json({ error: "غير مصرح بتعديل إعدادات المطعم" });
+      return;
+    }
+    const deliveryFee = Number(req.body?.deliveryFee);
+    if (!Number.isInteger(deliveryFee) || deliveryFee < 0 || deliveryFee > 50_000) {
+      res.status(400).json({ error: "أدخل رسوم توصيل صحيحة (0 إلى 50,000)." });
+      return;
+    }
+    await ensureDatabaseSchema();
+    const result = await pool.query(
+      `UPDATE restaurant_settings
+       SET delivery_fee = $1, updated_at = NOW()
+       WHERE id = 1
+       RETURNING delivery_fee AS "deliveryFee", currency, timezone, updated_at AS "updatedAt"`,
+      [deliveryFee],
+    );
+    res.json(result.rows[0]);
+  } catch (error) {
+    req.log.error({ err: error }, "Restaurant settings update failed");
+    res.status(500).json({ error: "تعذر حفظ إعدادات المطعم" });
+  }
+});
+
+// List active delivery drivers so admin/manager can assign orders directly.
+router.get("/admin/drivers", async (req, res): Promise<void> => {
+  if (!hasPotentialAuthHeader(req)) {
+    res.status(401).json({ error: "غير مصرح بالدخول" });
+    return;
+  }
+  try {
+    const auth = await isAdminOrStaffWithPermission(req, "orders:read");
+    if (!auth.ok || (!auth.isAdmin && !["manager", "cashier"].includes(auth.staff.role))) {
+      res.status(401).json({ error: "غير مصرح بالدخول" });
+      return;
+    }
+    await ensureDatabaseSchema();
+    const result = await pool.query(
+      `SELECT id, name, username
+       FROM restaurant_staff
+       WHERE role = 'delivery' AND active = TRUE
+       ORDER BY name ASC`,
+    );
+    res.json({ drivers: result.rows });
+  } catch (error) {
+    req.log.error({ err: error }, "Drivers list failed");
+    res.status(500).json({ error: "تعذر تحميل قائمة مندوبي التوصيل" });
+  }
+});
+
+// Assign or unassign a delivery driver to an order (admin or manager only).
+router.patch("/admin/orders/:id/assign", async (req, res): Promise<void> => {
+  if (!hasPotentialAuthHeader(req)) {
+    res.status(401).json({ error: "غير مصرح بالدخول" });
+    return;
+  }
+  try {
+    const auth = await isAdminOrStaffWithPermission(req, "orders:update");
+    if (!auth.ok || (!auth.isAdmin && auth.staff.role !== "manager")) {
+      res.status(403).json({ error: "لا تملك صلاحية إسناد الطلبات لمندوب التوصيل" });
+      return;
+    }
+    const orderId = Number(req.params.id);
+    const rawStaffId = req.body?.staffId;
+    const staffId = rawStaffId === null || rawStaffId === "" || rawStaffId === undefined ? null : Number(rawStaffId);
+
+    if (!Number.isInteger(orderId) || orderId < 1) {
+      res.status(400).json({ error: "رقم الطلب غير صحيح" });
+      return;
+    }
+    if (staffId !== null && (!Number.isInteger(staffId) || staffId < 1)) {
+      res.status(400).json({ error: "رقم المندوب غير صحيح" });
+      return;
+    }
+
+    const supportsAssign = await hasAssignedStaffColumn();
+    if (!supportsAssign) {
+      res.status(409).json({ error: "عمود إسناد المندوب غير متاح في قاعدة البيانات حالياً." });
+      return;
+    }
+
+    let driverName: string | null = null;
+    if (staffId !== null) {
+      const driver = await pool.query(
+        "SELECT id, name FROM restaurant_staff WHERE id = $1 AND role = 'delivery' AND active = TRUE LIMIT 1",
+        [staffId],
+      );
+      if (!driver.rowCount) {
+        res.status(404).json({ error: "مندوب التوصيل غير موجود أو موقوف" });
+        return;
+      }
+      driverName = String(driver.rows[0].name);
+    }
+
+    const updated = await pool.query(
+      `UPDATE orders
+       SET assigned_staff_id = $1
+       WHERE id = $2
+       RETURNING id, order_number AS "orderNumber", status, assigned_staff_id AS "assignedStaffId"`,
+      [staffId, orderId],
+    );
+
+    if (!updated.rowCount) {
+      res.status(404).json({ error: "الطلب غير موجود" });
+      return;
+    }
+
+    if (auth.staff) {
+      await pool.query(
+        "INSERT INTO staff_audit_log (staff_id, action, details) VALUES ($1, 'order_driver_assign', $2::jsonb)",
+        [auth.staff.id, JSON.stringify({ orderId, assignedStaffId: staffId })],
+      );
+    }
+
+    emitOrderUpdated({
+      orderId,
+      orderNumber: updated.rows[0].orderNumber,
+      status: updated.rows[0].status,
+    });
+
+    res.json({
+      ...updated.rows[0],
+      assignedStaffName: driverName,
+    });
+  } catch (error) {
+    req.log.error({ err: error }, "Order driver assign failed");
+    res.status(500).json({ error: "تعذر إسناد الطلب للمندوب" });
+  }
+});
+
+// Real-time notifications (SSE) for the admin dashboard.
 router.get("/admin/events", (req, res) => {
-  if (!authorized(req)) {
+  if (!isAdminAuthorized(req)) {
     res.status(401).json({ error: "غير مصرح بالدخول" });
     return;
   }
@@ -89,228 +229,285 @@ router.get("/admin/events", (req, res) => {
 
   res.flushHeaders();
 
-  const onNewOrder = (event: { orderId: number }) => {
+  const onNewOrder = (event: OrderEventPayload) => {
     if (!res.writableEnded && !res.destroyed) {
       res.write("event: new-order\n");
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     }
   };
 
+  const onOrderUpdated = (event: OrderEventPayload) => {
+    if (!res.writableEnded && !res.destroyed) {
+      res.write("event: order-updated\n");
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    }
+  };
+
   orderEvents.on("new-order", onNewOrder);
+  orderEvents.on("order-updated", onOrderUpdated);
 
   const heartbeat = setInterval(() => {
     if (!res.writableEnded && !res.destroyed) {
       res.write(": heartbeat\n\n");
     }
-  }, 25000);
+  }, 25_000);
+  heartbeat.unref?.();
 
   res.on("close", () => {
     clearInterval(heartbeat);
     orderEvents.removeListener("new-order", onNewOrder);
+    orderEvents.removeListener("order-updated", onOrderUpdated);
   });
 });
 
-// Admin summary: admin key only.
+// Admin summary: admin key OR manager/cashier with orders:read permission.
 router.get("/admin/summary", async (req, res): Promise<void> => {
-  if (!authorized(req)) {
-    res.status(401).json({ error: "غير مصرح بالدخول" });
-    return;
-  }
-
   try {
-    const [totals] = await db
-      .select({
-        orderCount: sql<number>`count(*)::int`,
-        revenue: sql<number>`coalesce(sum(${ordersTable.total}) filter (where ${ordersTable.status} not in ('cancelled','failed')), 0)::int`,
-        pendingCount: sql<number>`count(*) filter (where ${ordersTable.status} in ('received','preparing','ready','sending','unknown'))::int`,
-      })
-      .from(ordersTable);
+    // Reject unauthenticated requests before touching the database.
+    if (!isAdminAuthorized(req)) {
+      if (!req.header("authorization")?.startsWith("Bearer ")) {
+        res.status(401).json({ error: "غير مصرح بالدخول" });
+        return;
+      }
+      await ensureDatabaseSchema();
+      const auth = await isAdminOrStaffWithPermission(req, "orders:read");
+      if (!auth.ok || (!auth.isAdmin && !["manager", "cashier"].includes(auth.staff.role))) {
+        res.status(401).json({ error: "غير مصرح بالدخول" });
+        return;
+      }
+    } else {
+      await ensureDatabaseSchema();
+    }
 
-    const recentOrders = await db
-      .select()
-      .from(ordersTable)
-      .orderBy(desc(ordersTable.createdAt))
-      .limit(100);
+    const totalsRes = await pool.query(`
+      SELECT
+        COUNT(*)::int AS "orderCount",
+        COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled','failed')), 0)::int AS revenue,
+        COUNT(*) FILTER (WHERE status IN ('received','preparing','ready','sending','unknown'))::int AS "pendingCount"
+      FROM orders
+    `);
 
-    res.json({ totals, recentOrders });
+    const supportsAssign = await hasAssignedStaffColumn();
+    const recentOrdersRes = supportsAssign
+      ? await pool.query(`
+          SELECT
+            o.id,
+            o.order_number AS "orderNumber",
+            o.status,
+            o.customer_name AS "customerName",
+            o.customer_phone AS "customerPhone",
+            o.address,
+            o.notes,
+            o.latitude,
+            o.longitude,
+            o.items,
+            o.subtotal,
+            o.delivery_fee AS "deliveryFee",
+            o.total,
+            o.assigned_staff_id AS "assignedStaffId",
+            s.name AS "assignedStaffName",
+            o.created_at AS "createdAt"
+          FROM orders o
+          LEFT JOIN restaurant_staff s ON s.id = o.assigned_staff_id
+          ORDER BY o.created_at DESC
+          LIMIT 200
+        `)
+      : await pool.query(`
+          SELECT
+            id,
+            order_number AS "orderNumber",
+            status,
+            customer_name AS "customerName",
+            customer_phone AS "customerPhone",
+            address,
+            notes,
+            latitude,
+            longitude,
+            items,
+            subtotal,
+            delivery_fee AS "deliveryFee",
+            total,
+            NULL::bigint AS "assignedStaffId",
+            NULL::text AS "assignedStaffName",
+            created_at AS "createdAt"
+          FROM orders
+          ORDER BY created_at DESC
+          LIMIT 200
+        `);
+
+    res.json({
+      totals: totalsRes.rows[0] || { orderCount: 0, revenue: 0, pendingCount: 0 },
+      recentOrders: recentOrdersRes.rows,
+    });
   } catch (error) {
     req.log.error({ err: error }, "Admin summary failed");
-    res.status(500).json({
-      error: "تعذر تحميل بيانات لوحة التحكم",
-    });
+    res.status(500).json({ error: "تعذر تحميل بيانات لوحة التحكم" });
   }
 });
 
-// Kitchen: only active orders and limited order information.
+// Kitchen: active orders filtered directly in SQL so older active orders never vanish.
 router.get("/kitchen/orders", async (req, res): Promise<void> => {
   try {
-    const employee = await kitchenEmployee(req);
+    await ensureDatabaseSchema();
+    const employee = await getStaffByRole(req, ["kitchen", "manager"]);
 
     if (!employee) {
       res.status(401).json({ error: "انتهت الجلسة أو لا تملك صلاحية المطبخ" });
       return;
     }
 
-    const orders = await db
-      .select()
-      .from(ordersTable)
-      .orderBy(desc(ordersTable.createdAt))
-      .limit(100);
+    const result = await pool.query(`
+      SELECT
+        id,
+        order_number AS "orderNumber",
+        status,
+        customer_name AS "customerName",
+        customer_phone AS "customerPhone",
+        address,
+        notes,
+        items,
+        total,
+        created_at AS "createdAt"
+      FROM orders
+      WHERE status IN ('received', 'preparing', 'ready')
+      ORDER BY created_at ASC
+    `);
 
-    const activeOrders = orders
-      .filter((order) =>
-        ["received", "preparing", "ready"].includes(order.status),
-      )
-      .map((order) => ({
-        id: order.id,
-        orderNumber: order.orderNumber,
-        status: order.status,
-        customerName: order.customerName,
-        customerPhone: order.customerPhone,
-        address: order.address,
-        notes: order.notes,
-        items: order.items,
-        total: order.total,
-        createdAt: order.createdAt,
-      }));
-
-    res.json({ recentOrders: activeOrders });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ recentOrders: result.rows });
   } catch (error) {
     req.log.error({ err: error }, "Kitchen orders failed");
-    res.status(500).json({
-      error: "تعذر تحميل طلبات المطبخ",
-    });
+    res.status(500).json({ error: "تعذر تحميل طلبات المطبخ" });
   }
 });
 
-// Delivery: only ready and sending orders.
+// Delivery: ready & sending orders filtered directly in SQL, including coordinates
+// so drivers can open the exact customer pin on Google Maps.
+// Sending orders assigned to another driver are hidden from other drivers.
 router.get("/delivery/orders", async (req, res): Promise<void> => {
   try {
-    const employee = await deliveryEmployee(req);
+    await ensureDatabaseSchema();
+    const employee = await getStaffByRole(req, ["delivery", "manager"]);
 
     if (!employee) {
       res.status(401).json({ error: "غير مصرح لموظف التوصيل" });
       return;
     }
 
-    const orders = await db
-      .select()
-      .from(ordersTable)
-      .orderBy(desc(ordersTable.createdAt))
-      .limit(100);
+    const supportsAssign = await hasAssignedStaffColumn();
+    const result = supportsAssign && employee.role === "delivery"
+      ? await pool.query(
+          `SELECT
+            o.id,
+            o.order_number AS "orderNumber",
+            o.status,
+            o.customer_name AS "customerName",
+            o.customer_phone AS "customerPhone",
+            o.address,
+            o.notes,
+            o.latitude,
+            o.longitude,
+            o.items,
+            o.total,
+            o.assigned_staff_id AS "assignedStaffId",
+            s.name AS "assignedStaffName",
+            o.created_at AS "createdAt"
+          FROM orders o
+          LEFT JOIN restaurant_staff s ON s.id = o.assigned_staff_id
+          WHERE o.status = 'ready'
+             OR (o.status = 'sending' AND (o.assigned_staff_id IS NULL OR o.assigned_staff_id = $1))
+          ORDER BY o.created_at ASC`,
+          [employee.id],
+        )
+      : await pool.query(`
+          SELECT
+            id,
+            order_number AS "orderNumber",
+            status,
+            customer_name AS "customerName",
+            customer_phone AS "customerPhone",
+            address,
+            notes,
+            latitude,
+            longitude,
+            items,
+            total,
+            ${supportsAssign ? 'assigned_staff_id AS "assignedStaffId"' : 'NULL::bigint AS "assignedStaffId"'},
+            NULL::text AS "assignedStaffName",
+            created_at AS "createdAt"
+          FROM orders
+          WHERE status IN ('ready', 'sending')
+          ORDER BY created_at ASC
+        `);
 
-    const deliveryOrders = orders
-      .filter((order) => ["ready", "sending"].includes(order.status))
-      .map((order) => ({
-        id: order.id,
-        orderNumber: order.orderNumber,
-        status: order.status,
-        customerName: order.customerName,
-        customerPhone: order.customerPhone,
-        address: order.address,
-        notes: order.notes,
-        items: order.items,
-        total: order.total,
-        createdAt: order.createdAt,
-      }));
-
-    res.json({ recentOrders: deliveryOrders });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ recentOrders: result.rows });
   } catch (error) {
     req.log.error({ err: error }, "Delivery orders failed");
     res.status(500).json({ error: "تعذر تحميل طلبات التوصيل" });
   }
 });
 
-// Update order status.
-// Admin can use all allowed statuses.
-// Kitchen staff can only move received -> preparing -> ready.
+// Update order status with strict role rules, atomic driver assignment,
+// single-shot ingredient deduction, and automatic restoration on cancellation.
 router.patch("/admin/orders/:id/status", async (req, res): Promise<void> => {
-  let kitchenUser: Awaited<ReturnType<typeof kitchenEmployee>> = null;
-  let deliveryUser: Awaited<ReturnType<typeof deliveryEmployee>> = null;
+  let isAdmin = isAdminAuthorized(req);
+  let staffUser: Awaited<ReturnType<typeof getStaffByRole>> = null;
 
-  if (!authorized(req)) {
+  if (!isAdmin && !req.header("authorization")?.startsWith("Bearer ")) {
+    res.status(401).json({ error: "غير مصرح بالدخول" });
+    return;
+  }
+
+  try {
+    await ensureDatabaseSchema();
+  } catch (error) {
+    req.log.error({ err: error }, "Schema bootstrap failed before status update");
+    res.status(500).json({ error: "تعذر تهيئة قاعدة البيانات لتحديث الطلب" });
+    return;
+  }
+
+  if (!isAdmin) {
     try {
-      kitchenUser = await kitchenEmployee(req);
-
-      if (!kitchenUser) {
-        deliveryUser = await deliveryEmployee(req);
-      }
+      staffUser = await getStaffByRole(req, ["manager", "cashier", "kitchen", "delivery"]);
     } catch (error) {
       req.log.error({ err: error }, "Employee authentication failed");
       res.status(500).json({ error: "تعذر التحقق من جلسة الموظف" });
       return;
     }
 
-    if (!kitchenUser && !deliveryUser) {
+    if (!staffUser) {
       res.status(401).json({ error: "غير مصرح بالدخول" });
       return;
+    }
+    if (staffUser.role === "manager") {
+      isAdmin = true;
     }
   }
 
   const id = Number(req.params.id);
   const status = (req.body as { status?: string }).status;
 
-  const allowed = [
-    "received",
-    "preparing",
-    "ready",
-    "sending",
-    "delivered",
-    "cancelled",
-  ];
-
   if (
     !Number.isInteger(id) ||
     id < 1 ||
     !status ||
-    !allowed.includes(status)
+    !(ALLOWED_STATUSES as readonly string[]).includes(status)
   ) {
     res.status(400).json({ error: "حالة الطلب غير صحيحة" });
     return;
   }
 
+  const supportsAssign = await hasAssignedStaffColumn();
   const client = await pool.connect();
 
   try {
     await client.query("BEGIN");
 
-    await client.query(`CREATE TABLE IF NOT EXISTS inventory_items (
-      id BIGSERIAL PRIMARY KEY,
-      name TEXT NOT NULL,
-      unit TEXT NOT NULL DEFAULT 'قطعة',
-      quantity NUMERIC(12,3) NOT NULL DEFAULT 0 CHECK(quantity >= 0),
-      min_quantity NUMERIC(12,3) NOT NULL DEFAULT 0 CHECK(min_quantity >= 0),
-      unit_cost INTEGER NOT NULL DEFAULT 0 CHECK(unit_cost >= 0),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )`);
-
-    await client.query(`CREATE TABLE IF NOT EXISTS inventory_movements (
-      id BIGSERIAL PRIMARY KEY,
-      item_id BIGINT NOT NULL REFERENCES inventory_items(id),
-      movement_type TEXT NOT NULL CHECK(movement_type IN ('in','out','adjustment')),
-      quantity NUMERIC(12,3) NOT NULL CHECK(quantity > 0),
-      note TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )`);
-
-    await client.query(`CREATE TABLE IF NOT EXISTS product_recipes (
-      id BIGSERIAL PRIMARY KEY,
-      product_id BIGINT NOT NULL REFERENCES restaurant_products(id) ON DELETE CASCADE,
-      item_id BIGINT NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
-      quantity NUMERIC(12,3) NOT NULL CHECK(quantity > 0),
-      UNIQUE(product_id,item_id)
-    )`);
-
-    await client.query(`CREATE TABLE IF NOT EXISTS order_inventory_deductions (
-      order_id BIGINT NOT NULL,
-      item_id BIGINT NOT NULL REFERENCES inventory_items(id),
-      quantity NUMERIC(12,3) NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      PRIMARY KEY(order_id,item_id)
-    )`);
-
     const found = await client.query(
-      "SELECT id,status,items FROM orders WHERE id=$1 FOR UPDATE",
+      supportsAssign
+        ? "SELECT id, order_number, status, items, assigned_staff_id FROM orders WHERE id = $1 FOR UPDATE"
+        : "SELECT id, order_number, status, items, NULL::bigint AS assigned_staff_id FROM orders WHERE id = $1 FOR UPDATE",
       [id],
     );
 
@@ -320,140 +517,190 @@ router.patch("/admin/orders/:id/status", async (req, res): Promise<void> => {
       return;
     }
 
-    const oldStatus = String(found.rows[0].status);
+    const row = found.rows[0];
+    const oldStatus = String(row.status);
+    const displayOrderNumber = row.order_number ?? row.id;
+    const assignedStaffId = row.assigned_staff_id !== null && row.assigned_staff_id !== undefined
+      ? Number(row.assigned_staff_id)
+      : null;
 
-    // Kitchen employees have strictly limited transitions.
-    if (kitchenUser) {
-      const validKitchenTransition =
-        (oldStatus === "received" && status === "preparing") ||
-        (oldStatus === "preparing" && status === "ready");
+    if (oldStatus === status) {
+      await client.query("COMMIT");
+      res.json({ id, status });
+      return;
+    }
 
-      if (!validKitchenTransition) {
+    // Role-based and state-machine transition guards.
+    if (isAdmin) {
+      const allowedNext = ADMIN_ALLOWED_TRANSITIONS[oldStatus] ?? [];
+      if (!allowedNext.includes(status)) {
         await client.query("ROLLBACK");
-        res.status(403).json({
-          error: "لا تملك صلاحية تنفيذ هذا التغيير",
+        res.status(409).json({
+          error: `لا يمكن تحويل الطلب من الحالة "${oldStatus}" إلى "${status}".`,
         });
         return;
       }
-    }
-
-    // Delivery employees can only accept ready orders and complete delivery.
-    if (deliveryUser) {
+    } else if (staffUser?.role === "kitchen") {
+      const validKitchenTransition =
+        (oldStatus === "received" && status === "preparing") ||
+        (oldStatus === "preparing" && status === "ready");
+      if (!validKitchenTransition) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "لا تملك صلاحية تنفيذ هذا التغيير" });
+        return;
+      }
+    } else if (staffUser?.role === "cashier") {
+      const validCashierTransition =
+        (oldStatus === "received" && (status === "preparing" || status === "cancelled")) ||
+        (oldStatus === "ready" && status === "delivered");
+      if (!validCashierTransition) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "لا تملك صلاحية تنفيذ هذا التغيير" });
+        return;
+      }
+    } else if (staffUser?.role === "delivery") {
       const validDeliveryTransition =
         (oldStatus === "ready" && status === "sending") ||
         (oldStatus === "sending" && status === "delivered");
 
       if (!validDeliveryTransition) {
         await client.query("ROLLBACK");
-        res.status(403).json({
-          error: "لا تملك صلاحية تنفيذ هذا التغيير",
-        });
+        res.status(403).json({ error: "لا تملك صلاحية تنفيذ هذا التغيير" });
+        return;
+      }
+
+      if (
+        oldStatus === "sending" &&
+        status === "delivered" &&
+        assignedStaffId !== null &&
+        assignedStaffId !== staffUser.id
+      ) {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "هذا الطلب مسند إلى مندوب توصيل آخر." });
         return;
       }
     }
 
     // Deduct recipe ingredients exactly once when preparation starts.
     if (status === "preparing" && oldStatus !== "preparing") {
-      const orderItems = Array.isArray(found.rows[0].items)
-        ? found.rows[0].items
-        : [];
-
+      const orderItems = Array.isArray(row.items) ? row.items : [];
       const requirements = new Map<number, number>();
 
-      for (const line of orderItems as Array<{
-        productId?: string | number;
-        quantity?: number;
-      }>) {
+      for (const line of orderItems as Array<{ productId?: string | number; quantity?: number }>) {
         const productId = Number(line.productId);
         const quantity = Number(line.quantity);
-
-        if (
-          !Number.isInteger(productId) ||
-          productId < 1 ||
-          !Number.isInteger(quantity) ||
-          quantity < 1
-        ) {
+        if (!Number.isInteger(productId) || productId < 1 || !Number.isInteger(quantity) || quantity < 1) {
           continue;
         }
 
         const recipe = await client.query(
-          "SELECT item_id, quantity FROM product_recipes WHERE product_id=$1",
+          "SELECT item_id, quantity FROM product_recipes WHERE product_id = $1",
           [productId],
         );
-
         for (const ingredient of recipe.rows) {
           const itemId = Number(ingredient.item_id);
-
           requirements.set(
             itemId,
-            (requirements.get(itemId) || 0) +
-              Number(ingredient.quantity) * quantity,
+            (requirements.get(itemId) || 0) + Number(ingredient.quantity) * quantity,
           );
         }
       }
 
       for (const [itemId, required] of requirements) {
         const alreadyDeducted = await client.query(
-          "SELECT 1 FROM order_inventory_deductions WHERE order_id=$1 AND item_id=$2 LIMIT 1",
+          "SELECT 1 FROM order_inventory_deductions WHERE order_id = $1 AND item_id = $2 LIMIT 1",
           [id, itemId],
         );
-
         if (alreadyDeducted.rowCount) continue;
 
         const stock = await client.query(
-          "SELECT name,unit,quantity FROM inventory_items WHERE id=$1 FOR UPDATE",
+          "SELECT name, unit, quantity FROM inventory_items WHERE id = $1 FOR UPDATE",
           [itemId],
         );
 
-        if (
-          !stock.rowCount ||
-          Number(stock.rows[0].quantity) < required
-        ) {
+        if (!stock.rowCount || Number(stock.rows[0].quantity) < required) {
           await client.query("ROLLBACK");
-
           res.status(409).json({
-            error: `المخزون غير كافٍ من ${
-              stock.rows[0]?.name || "إحدى المواد"
-            }. المطلوب ${required} ${stock.rows[0]?.unit || ""}.`,
+            error: `المخزون غير كافٍ من ${stock.rows[0]?.name || "إحدى المواد"}. المطلوب ${required} ${stock.rows[0]?.unit || ""}.`,
           });
-
           return;
         }
 
         await client.query(
-          "UPDATE inventory_items SET quantity=quantity-$1,updated_at=NOW() WHERE id=$2",
+          "UPDATE inventory_items SET quantity = quantity - $1, updated_at = NOW() WHERE id = $2",
           [required, itemId],
         );
 
         await client.query(
-          "INSERT INTO inventory_movements(item_id,movement_type,quantity,note) VALUES($1,'out',$2,$3)",
-          [
-            itemId,
-            required,
-            `صرف تلقائي للطلب #${found.rows[0].id}`,
-          ],
+          "INSERT INTO inventory_movements (item_id, movement_type, quantity, note) VALUES ($1, 'out', $2, $3)",
+          [itemId, required, `صرف تلقائي للطلب #${displayOrderNumber}`],
         );
 
         await client.query(
-          "INSERT INTO order_inventory_deductions(order_id,item_id,quantity) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+          "INSERT INTO order_inventory_deductions (order_id, item_id, quantity) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
           [id, itemId, required],
         );
       }
     }
 
-    const updated = await client.query(
-      "UPDATE orders SET status=$1 WHERE id=$2 RETURNING id,status",
-      [status, id],
-    );
+    // Restore previously deducted ingredients if an order is cancelled.
+    if (status === "cancelled" && oldStatus !== "cancelled") {
+      const deducted = await client.query(
+        "SELECT item_id, quantity FROM order_inventory_deductions WHERE order_id = $1 FOR UPDATE",
+        [id],
+      );
+      for (const d of deducted.rows) {
+        const itemId = Number(d.item_id);
+        const qty = Number(d.quantity);
+        if (qty <= 0) continue;
+
+        await client.query(
+          "UPDATE inventory_items SET quantity = quantity + $1, updated_at = NOW() WHERE id = $2",
+          [qty, itemId],
+        );
+        await client.query(
+          "INSERT INTO inventory_movements (item_id, movement_type, quantity, note) VALUES ($1, 'in', $2, $3)",
+          [itemId, qty, `إرجاع تلقائي بسبب إلغاء الطلب #${displayOrderNumber}`],
+        );
+      }
+      if (deducted.rowCount) {
+        await client.query("DELETE FROM order_inventory_deductions WHERE order_id = $1", [id]);
+      }
+    }
+
+    let updated;
+    if (supportsAssign && staffUser?.role === "delivery" && status === "sending") {
+      updated = await client.query(
+        "UPDATE orders SET status = $1, assigned_staff_id = $2 WHERE id = $3 RETURNING id, status, assigned_staff_id AS \"assignedStaffId\"",
+        [status, staffUser.id, id],
+      );
+    } else {
+      updated = await client.query(
+        "UPDATE orders SET status = $1 WHERE id = $2 RETURNING id, status",
+        [status, id],
+      );
+    }
+
+    if (staffUser) {
+      await client.query(
+        "INSERT INTO staff_audit_log (staff_id, action, details) VALUES ($1, 'order_status_change', $2::jsonb)",
+        [staffUser.id, JSON.stringify({ orderId: id, from: oldStatus, to: status })],
+      );
+    }
 
     await client.query("COMMIT");
+
+    emitOrderUpdated({
+      orderId: id,
+      orderNumber: row.order_number,
+      status,
+    });
+
     res.json(updated.rows[0]);
   } catch (error) {
     await client.query("ROLLBACK");
     req.log.error({ err: error }, "Order status update failed");
-    res.status(500).json({
-      error: "تعذر تحديث الطلب",
-    });
+    res.status(500).json({ error: "تعذر تحديث الطلب" });
   } finally {
     client.release();
   }
