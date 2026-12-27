@@ -347,6 +347,10 @@ router.get("/admin/summary", async (req, res): Promise<void> => {
 
 // Kitchen: active orders filtered directly in SQL so older active orders never vanish.
 router.get("/kitchen/orders", async (req, res): Promise<void> => {
+  if (!hasPotentialAuthHeader(req)) {
+    res.status(401).json({ error: "انتهت الجلسة أو لا تملك صلاحية المطبخ" });
+    return;
+  }
   try {
     await ensureDatabaseSchema();
     const employee = await getStaffByRole(req, ["kitchen", "manager"]);
@@ -385,6 +389,10 @@ router.get("/kitchen/orders", async (req, res): Promise<void> => {
 // so drivers can open the exact customer pin on Google Maps.
 // Sending orders assigned to another driver are hidden from other drivers.
 router.get("/delivery/orders", async (req, res): Promise<void> => {
+  if (!hasPotentialAuthHeader(req)) {
+    res.status(401).json({ error: "غير مصرح لموظف التوصيل" });
+    return;
+  }
   try {
     await ensureDatabaseSchema();
     const employee = await getStaffByRole(req, ["delivery", "manager"]);
