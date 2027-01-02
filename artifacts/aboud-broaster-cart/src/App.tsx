@@ -909,7 +909,7 @@ function OrderReview({
         </button>
       </div>
       <h2 id="review-title">ملخص الطلب</h2>
-      <p className="checkout-intro">راجع تفاصيلߡ ثم أرسل الطلب مباشرة إلى المطعم.</p>
+      <p className="checkout-intro">راجع تفاصيلك ثم أرسل الطلب مباشرة إلى المطعم.</p>
 
       <div className="review-block">
         <h3>👤 بيانات العميل</h3>
@@ -1991,8 +1991,8 @@ function Home() {
           <div className="premium-hero-copy">
             <span className="premium-hero-badge"><Flame size={15} /> نكهة تستحق التجربة</span>
             <p className="premium-hero-overline">ABOUD BROASTER · SANAA</p>
-            <h1>قرمشة عبوυ<br /><em>توصلك لبابك.</em></h1>
-            <p className="premium-hero-description">وجبات طازجɡ نكهة غنيɡ وطلبك يوصل بكل سهولة. اختر من قائمتنا واستمتع.</p>
+            <h1>قرمشة عبود<br /><em>توصلك لبابك.</em></h1>
+            <p className="premium-hero-description">وجبات طازجة، نكهة غنية وطلبك يوصل بكل سهولة. اختر من قائمتنا واستمتع.</p>
             <div className="premium-hero-actions">
               <button type="button" className="premium-hero-cta" onClick={scrollToMenu}>اكتشف القائمة <ArrowLeft size={17} /></button>
               <span className="premium-hero-delivery"><MapPin size={16} /> التوصيل داخل صنعاء</span>
@@ -2199,7 +2199,7 @@ function Home() {
 
             <div className="tracking-heading tracking-heading--reference">
               <h2 id="order-tracking-title">{trackedOrder.status === 'cancelled' ? 'تم إلغاء الطلب' : trackedOrder.status === 'delivered' ? 'تم تسليم طلبك' : trackedOrder.status === 'sending' ? 'استلم موظف التوصيل طلبك' : trackedOrder.status === 'ready' ? 'طلبك جاهز للتسليم' : trackedOrder.status === 'preparing' ? 'طلبك قيد التحضير' : 'تم تأكيد طلبك'}</h2>
-              <p>{trackedOrder.status === 'cancelled' ? 'تم تحديث حالة الطلب إلى ملغي. يرجى التواصل مع المطعم لأي استفسار.' : trackedOrder.status === 'delivered' ? 'بالعافية! تم تسجيل تسليم طلبك بنجاح.' : trackedOrder.status === 'sending' ? 'استلم موظف التوصيل طلبك وهو في طريقه إليك.' : trackedOrder.status === 'ready' ? 'طلبك جاهҡ ويتم تجهيزه للتسليم إليك.' : trackedOrder.status === 'preparing' ? 'مطبخ عبود بروستر يعمل على تجهيز طلبك الآن.' : 'طلبك وصل إلى نظام المطعم، وسيبدأ المطبخ تجهيزه قريباً.'}</p>
+              <p>{trackedOrder.status === 'cancelled' ? 'تم تحديث حالة الطلب إلى ملغي. يرجى التواصل مع المطعم لأي استفسار.' : trackedOrder.status === 'delivered' ? 'بالعافية! تم تسجيل تسليم طلبك بنجاح.' : trackedOrder.status === 'sending' ? 'استلم موظف التوصيل طلبك وهو في طريقه إليك.' : trackedOrder.status === 'ready' ? 'طلبك جاهز ويتم تجهيزه للتسليم إليك.' : trackedOrder.status === 'preparing' ? 'مطبخ عبود بروستر يعمل على تجهيز طلبك الآن.' : 'طلبك وصل إلى نظام المطعم، وسيبدأ المطبخ تجهيزه قريباً.'}</p>
               <div className="tracking-order-number">رقم الطلب: <strong>#{trackedOrder.orderNumber}</strong></div>
             </div>
 
@@ -2349,7 +2349,7 @@ function Home() {
                   إتمام الطلب
                   <ArrowLeft size={17} />
                 </button>
-                <p className="security-note"><ShieldCheck size={14} /> بياناتك محفوظɡ والدفع عند الاستلام</p>
+                <p className="security-note"><ShieldCheck size={14} /> بياناتك محفوظة والدفع عند الاستلام</p>
 
                 {installEvent && !installDismissed && (
                   <div className="install-banner" data-testid="banner-install-app">
