@@ -84,6 +84,72 @@ export function extractBearerToken(req: Request): string {
   return header.startsWith("Bearer ") ? header.slice(7).trim() : "";
 }
 
+export async function getStaffPermissions(
+  staffId: number,
+  legacyRole: StaffRole,
+): Promise<string[]> {
+  const assignment = await pool.query(
+    `SELECT r.id, r.active
+     FROM staff_role_assignments a
+     JOIN staff_roles r ON r.id = a.role_id
+     WHERE a.staff_id = $1
+     LIMIT 1`,
+    [staffId],
+  );
+
+  let basePermissions: string[];
+
+  if (!assignment.rowCount) {
+    // الموظف الذي لا يملك دوراً مخصصاً يستخدم صلاحيات دوره القديم
+    basePermissions = [...ROLE_PERMISSIONS[legacyRole]];
+  } else {
+    // الدور الموقوف لا يمنح صلاحيات
+    if (!assignment.rows[0].active) {
+      return [];
+    }
+
+    const rolePermissions = await pool.query(
+      `SELECT p.code
+       FROM staff_role_permissions rp
+       JOIN staff_permissions p ON p.id = rp.permission_id
+       WHERE rp.role_id = $1`,
+      [assignment.rows[0].id],
+    );
+
+    basePermissions = rolePermissions.rows.map(
+      (row) => String(row.code),
+    );
+  }
+
+  // تحميل التخصيصات الفردية السارية
+  const overrides = await pool.query(
+    `SELECT p.code, o.effect
+     FROM staff_permission_overrides o
+     JOIN staff_permissions p ON p.id = o.permission_id
+     WHERE o.staff_id = $1
+       AND o.revoked_at IS NULL
+       AND (o.expires_at IS NULL OR o.expires_at > NOW())`,
+    [staffId],
+  );
+
+  const permissions = new Set<string>(basePermissions);
+
+  // تطبيق المنح أولاً
+  for (const item of overrides.rows) {
+    if (item.effect === "grant") {
+      permissions.add(String(item.code));
+    }
+  }
+
+  // تطبيق المنع أخيراً حتى ينتصر عند التعارض
+  for (const item of overrides.rows) {
+    if (item.effect === "deny") {
+      permissions.delete(String(item.code));
+    }
+  }
+
+  return [...permissions];
+}
 export async function getStaffSession(req: Request): Promise<AuthenticatedStaff | null> {
   const token = extractBearerToken(req);
   if (!token) return null;
@@ -104,15 +170,17 @@ export async function getStaffSession(req: Request): Promise<AuthenticatedStaff 
     return null;
   }
 
-  const role = row.role as StaffRole;
-  return {
-    id: Number(row.id),
-    name: String(row.name),
-    username: String(row.username),
-    role,
-    job_title: String(row.job_title || "موظف"),
-    permissions: ROLE_PERMISSIONS[role],
-  };
+   const role = row.role as StaffRole;
+const permissions = await getStaffPermissions(Number(row.id), role);
+
+return {
+  id: Number(row.id),
+  name: String(row.name),
+  username: String(row.username),
+  role,
+  job_title: String(row.job_title || "موظف"),
+  permissions,
+};
 }
 
 export async function getStaffByRole(
