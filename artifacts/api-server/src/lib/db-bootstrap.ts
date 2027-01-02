@@ -85,6 +85,87 @@ async function runBootstrap(): Promise<void> {
     "ALTER TABLE restaurant_staff ADD COLUMN IF NOT EXISTS job_title TEXT NOT NULL DEFAULT 'موظف'",
   );
 
+   await pool.query(`
+    CREATE TABLE IF NOT EXISTS staff_roles (
+      id BIGSERIAL PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      department TEXT NOT NULL DEFAULT 'general',
+      description TEXT NOT NULL DEFAULT '',
+      is_system BOOLEAN NOT NULL DEFAULT FALSE,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT staff_roles_code_check
+        CHECK (code ~ '^[a-z0-9_-]{2,50}$')
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS staff_permissions (
+      id BIGSERIAL PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      module TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS staff_role_permissions (
+      role_id BIGINT NOT NULL REFERENCES staff_roles(id) ON DELETE CASCADE,
+      permission_id BIGINT NOT NULL REFERENCES staff_permissions(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (role_id, permission_id)
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS staff_role_assignments (
+      id BIGSERIAL PRIMARY KEY,
+      staff_id BIGINT NOT NULL UNIQUE REFERENCES restaurant_staff(id) ON DELETE CASCADE,
+      role_id BIGINT NOT NULL REFERENCES staff_roles(id) ON DELETE RESTRICT,
+      assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS staff_permission_overrides (
+      id BIGSERIAL PRIMARY KEY,
+      staff_id BIGINT NOT NULL REFERENCES restaurant_staff(id) ON DELETE CASCADE,
+      permission_id BIGINT NOT NULL REFERENCES staff_permissions(id) ON DELETE CASCADE,
+      effect TEXT NOT NULL CHECK (effect IN ('grant', 'deny')),
+      reason TEXT NOT NULL DEFAULT '',
+      expires_at TIMESTAMPTZ,
+      created_by BIGINT REFERENCES restaurant_staff(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+    await pool.query(`
+    ALTER TABLE staff_permission_overrides
+      ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS revoked_reason TEXT;
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS staff_permission_overrides_active_idx
+      ON staff_permission_overrides(staff_id, permission_id)
+      WHERE revoked_at IS NULL;
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS staff_roles_name_idx ON staff_roles(name);
+    CREATE INDEX IF NOT EXISTS staff_permissions_module_idx ON staff_permissions(module);
+    CREATE INDEX IF NOT EXISTS staff_role_assignments_role_idx ON staff_role_assignments(role_id);
+    CREATE INDEX IF NOT EXISTS staff_permission_overrides_staff_permission_idx
+      ON staff_permission_overrides(staff_id, permission_id);
+    CREATE INDEX IF NOT EXISTS staff_permission_overrides_expires_idx
+      ON staff_permission_overrides(expires_at);
+  `);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS staff_sessions (
       id BIGSERIAL PRIMARY KEY,
@@ -214,6 +295,82 @@ async function runBootstrap(): Promise<void> {
   // Older databases created `orders` before driver assignment existed. Additive and
   // nullable, so existing rows are left untouched.
   await pool.query("ALTER TABLE IF EXISTS orders ADD COLUMN IF NOT EXISTS assigned_staff_id BIGINT");
+
+   // Seed default system roles without overwriting customized role names.
+  await pool.query(`
+    INSERT INTO staff_roles (code, name, department, description, is_system, active)
+    VALUES
+      ('manager', 'Manager', 'management', 'Restaurant management', TRUE, TRUE),
+      ('cashier', 'Cashier', 'sales', 'Cashier operations', TRUE, TRUE),
+      ('kitchen', 'Kitchen', 'kitchen', 'Kitchen operations', TRUE, TRUE),
+      ('delivery', 'Delivery', 'delivery', 'Delivery operations', TRUE, TRUE)
+    ON CONFLICT (code) DO NOTHING
+  `);
+
+  // Seed the permissions currently used by the API.
+  await pool.query(`
+    INSERT INTO staff_permissions (code, name, module, description)
+    VALUES
+      ('orders:read', 'View orders', 'orders', 'View restaurant orders'),
+      ('orders:update', 'Update orders', 'orders', 'Update order status'),
+      ('products:read', 'View products', 'products', 'View products'),
+      ('products:write', 'Manage products', 'products', 'Create and edit products'),
+      ('inventory:read', 'View inventory', 'inventory', 'View inventory'),
+      ('inventory:write', 'Manage inventory', 'inventory', 'Manage inventory'),
+      ('finance:read', 'View finance', 'finance', 'View financial data'),
+      ('staff:read', 'View staff', 'staff', 'View employee data'),
+      ('hr:read', 'View HR', 'hr', 'View human resources data'),
+      ('analytics:read', 'View analytics', 'analytics', 'View reports and analytics'),
+      ('assistant:read', 'Use assistant', 'assistant', 'Use restaurant assistant'),
+      ('settings:write', 'Manage settings', 'settings', 'Manage restaurant settings')
+    ON CONFLICT (code) DO NOTHING
+  `);
+
+  // Assign the existing default permissions to each system role.
+  await pool.query(`
+    INSERT INTO staff_role_permissions (role_id, permission_id)
+    SELECT r.id, p.id
+    FROM (
+      VALUES
+        ('manager', 'orders:read'),
+        ('manager', 'orders:update'),
+        ('manager', 'products:read'),
+        ('manager', 'products:write'),
+        ('manager', 'inventory:read'),
+        ('manager', 'inventory:write'),
+        ('manager', 'finance:read'),
+        ('manager', 'staff:read'),
+        ('manager', 'hr:read'),
+        ('manager', 'analytics:read'),
+        ('manager', 'assistant:read'),
+        ('manager', 'settings:write'),
+
+        ('cashier', 'orders:read'),
+        ('cashier', 'orders:update'),
+        ('cashier', 'products:read'),
+
+        ('kitchen', 'orders:read'),
+        ('kitchen', 'orders:update'),
+        ('kitchen', 'inventory:read'),
+
+        ('delivery', 'orders:read'),
+        ('delivery', 'orders:update')
+    ) AS defaults(role_code, permission_code)
+    JOIN staff_roles r ON r.code = defaults.role_code
+    JOIN staff_permissions p ON p.code = defaults.permission_code
+    ON CONFLICT (role_id, permission_id) DO NOTHING
+  `);
+
+  // Link existing employees to their current system roles.
+  // Existing customized assignments are preserved.
+  await pool.query(`
+    INSERT INTO staff_role_assignments (staff_id, role_id)
+    SELECT s.id, r.id
+    FROM restaurant_staff s
+    JOIN staff_roles r ON r.code = s.role
+    WHERE s.role IN ('manager', 'cashier', 'kitchen', 'delivery')
+    ON CONFLICT (staff_id) DO NOTHING
+  `);
 
   schemaReady = true;
 }
